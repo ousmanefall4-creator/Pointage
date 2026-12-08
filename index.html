@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Audit & Pointage Sécurité</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-6 font-sans">
+  <div class="max-w-5xl mx-auto space-y-6">
+    <header class="flex flex-col md:flex-row md:items-center md:justify-between border-b border-slate-800 pb-4 gap-4">
+      <div>
+        <h1 class="text-2xl font-bold text-emerald-400">🛡️ Contrôle d'Accès & Audit Pointage</h1>
+        <p class="text-slate-400 text-sm">Détection d'anomalies : horaires suspects, doublons de badge & voyages impossibles</p>
+      </div>
+      <div class="flex gap-2">
+        <label class="cursor-pointer bg-slate-800 hover:bg-slate-700 text-sm px-4 py-2 rounded-lg border border-slate-700">
+          📂 Importer CSV
+          <input type="file" id="csvInput" accept=".csv" class="hidden" />
+        </label>
+        <button onclick="resetDemo()" class="bg-emerald-600 hover:bg-emerald-500 text-sm font-medium px-4 py-2 rounded-lg">
+          Réinitialiser Démo
+        </button>
+      </div>
+    </header>
+
+    <!-- Formulaire de pointage en direct -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400 mb-3">Simuler un nouveau badgeage</h2>
+      <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+        <input id="empInput" type="text" placeholder="Ex: EMP-04" value="EMP-04" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" />
+        <select id="siteInput" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm">
+          <option value="Dakar-Plateau">Dakar-Plateau</option>
+          <option value="Diamniadio">Diamniadio</option>
+          <option value="Almadies">Almadies</option>
+        </select>
+        <input id="timeInput" type="time" value="08:25" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm" />
+        <button onclick="addLog()" class="bg-blue-600 hover:bg-blue-500 font-medium text-sm rounded-lg px-4 py-2">
+          + Badger maintenant
+        </button>
+      </div>
+    </section>
+
+    <!-- Compteurs -->
+    <section class="grid grid-cols-1 sm:grid-cols-3 gap-4" id="stats"></section>
+
+    <!-- Alertes détectées -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <h2 class="text-lg font-semibold text-rose-400 mb-3">🚨 Anomalies détectées</h2>
+      <div id="alertsList" class="space-y-2 text-sm"></div>
+    </section>
+
+    <!-- Journal complet -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-4 overflow-x-auto">
+      <h2 class="text-lg font-semibold text-slate-200 mb-3">📋 Journal des pointages (DataFrame)</h2>
+      <table class="w-full text-left text-sm">
+        <thead class="text-slate-400 border-b border-slate-800">
+          <tr>
+            <th class="py-2">Employé</th>
+            <th class="py-2">Site</th>
+            <th class="py-2">Heure entrée</th>
+            <th class="py-2">Statut</th>
+          </tr>
+        </thead>
+        <tbody id="logsTable" class="divide-y divide-slate-800"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <script>
+    const defaultLogs = [
+      { employe: "EMP-01", site: "Dakar-Plateau", heure: "07:55" },
+      { employe: "EMP-02", site: "Diamniadio", heure: "04:30" },
+      { employe: "EMP-03", site: "Dakar-Plateau", heure: "08:05" },
+      { employe: "EMP-03", site: "Dakar-Plateau", heure: "08:05" },
+      { employe: "EMP-04", site: "Dakar-Plateau", heure: "08:10" },
+      { employe: "EMP-04", site: "Diamniadio", heure: "08:20" },
+      { employe: "EMP-05", site: "Almadies", heure: "08:15" }
+    ];
+
+    let logs = [...defaultLogs];
+
+    function toMinutes(t) {
+      const [h, m] = t.split(":").map(Number);
+      return h * 60 + m;
+    }
+
+    function analyze() {
+      const alerts = [];
+      const seen = new Set();
+      const byEmp = {};
+
+      logs.forEach((row) => {
+        row.flags = [];
+        const mins = toMinutes(row.heure);
+
+        // 1. Arrivée suspecte avant 06:00
+        if (mins < 360) {
+          const msg = `Accès nocturne (< 06h00) : ${row.employe} à ${row.site} (${row.heure})`;
+          alerts.push({ type: "Horaire suspect", msg });
+          row.flags.push("Horaire < 06h");
+        }
+
+        // 2. Doublon exact (employe + site + heure)
+        const key = `${row.employe}|${row.site}|${row.heure}`;
+        if (seen.has(key)) {
+          const msg = `Doublon de badge : ${row.employe} pointé plusieurs fois à ${row.site} à ${row.heure}`;
+          alerts.push({ type: "Doublon", msg });
+          row.flags.push("Doublon");
+        }
+        seen.add(key);
+
+        if (!byEmp[row.employe]) byEmp[row.employe] = [];
+        byEmp[row.employe].push(row);
+      });
+
+      // 3. Voyage impossible (sites différents en moins de 30 min)
+      Object.entries(byEmp).forEach(([emp, entries]) => {
+        const sorted = [...entries].sort((a, b) => toMinutes(a.heure) - toMinutes(b.heure));
+        for (let i = 1; i < sorted.length; i++) {
+          const prev = sorted[i - 1];
+          const curr = sorted[i];
+          const diff = toMinutes(curr.heure) - toMinutes(prev.heure);
+          if (prev.site !== curr.site && diff < 30) {
+            alerts.push({
+              type: "Voyage impossible",
+              msg: `${emp} badgé à ${prev.site} (${prev.heure}) puis ${curr.site} (${curr.heure}) — écart de ${diff} min`
+            });
+            curr.flags.push("Voyage impossible");
+          }
+        }
+      });
+
+      render(alerts);
+    }
+
+    function render(alerts) {
+      document.getElementById("stats").innerHTML = `
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div class="text-slate-400 text-xs uppercase">Total Pointages</div>
+          <div class="text-2xl font-bold mt-1">${logs.length}</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div class="text-slate-400 text-xs uppercase">Anomalies Détectées</div>
+          <div class="text-2xl font-bold text-rose-400 mt-1">${alerts.length}</div>
+        </div>
+        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div class="text-slate-400 text-xs uppercase">Sites Surveillés</div>
+          <div class="text-2xl font-bold text-emerald-400 mt-1">${new Set(logs.map(l => l.site)).size}</div>
+        </div>
+      `;
+
+      const alertsEl = document.getElementById("alertsList");
+      alertsEl.innerHTML = alerts.length
+        ? alerts.map(a => `<div class="bg-rose-950/50 border border-rose-800/60 text-rose-200 px-3 py-2 rounded-lg"><strong>[${a.type}]</strong> ${a.msg}</div>`).join("")
+        : `<div class="text-emerald-400">Aucune anomalie détectée.</div>`;
+
+      document.getElementById("logsTable").innerHTML = logs.map(r => `
+        <tr>
+          <td class="py-2 font-mono">${r.employe}</td>
+          <td class="py-2">${r.site}</td>
+          <td class="py-2 font-mono">${r.heure}</td>
+          <td class="py-2">${r.flags.length
+            ? `<span class="bg-rose-500/20 text-rose-300 text-xs px-2 py-1 rounded">${r.flags.join(", ")}</span>`
+            : `<span class="bg-emerald-500/20 text-emerald-300 text-xs px-2 py-1 rounded">Normal</span>`}
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    function addLog() {
+      const employe = document.getElementById("empInput").value.trim() || "EMP-06";
+      const site = document.getElementById("siteInput").value;
+      const heure = document.getElementById("timeInput").value || "09:00";
+      logs.push({ employe, site, heure });
+      analyze();
+    }
+
+    function resetDemo() {
+      logs = [...defaultLogs];
+      analyze();
+    }
+
+    document.getElementById("csvInput").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        const lines = evt.target.result.trim().split(/\r?\n/).slice(1);
+        logs = lines.map(line => {
+          const [employe, site, heure] = line.split(/[,;]/).map(s => s.trim());
+          return { employe, site, heure };
+        }).filter(r => r.employe && r.site && r.heure);
+        analyze();
+      };
+      reader.readAsText(file);
+    });
+
+    analyze();
+  </script>
+</body>
+</html>
